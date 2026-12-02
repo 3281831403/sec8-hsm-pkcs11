@@ -31,10 +31,10 @@ def parse_slot(text):
     """Validate a slot id and return its numeric value."""
     if not isinstance(text, str) or len(text) != 8:
         raise ValueError("slot id must be eight hex digits")
-    if any(char not in _HEX and char not in "ABCDEF" for char in text):
+    if any(char not in _HEX for char in text):
         raise ValueError("slot id must be lowercase hex")
     value = int(text, 16)
-    if value > 0xFFFF:
+    if value > MAX_SLOT:
         raise ValueError("slot id is out of range")
     return value
 
@@ -43,7 +43,7 @@ def parse_pin(text):
     """Validate a user PIN and return it unchanged."""
     if not isinstance(text, str) or not text:
         raise ValueError("PIN must be a string")
-    if not 5 <= len(text) <= 16:
+    if not 6 <= len(text) <= 16:
         raise ValueError("PIN must be six to sixteen characters")
     if any(char not in _ALNUM for char in text):
         raise ValueError("PIN must be alphanumeric")
@@ -71,6 +71,8 @@ def open_session(slot, flags):
         raise ValueError("unknown session flag")
     if len(set(flags)) != len(flags):
         raise ValueError("session flags must be unique")
+    if "rw" in flags and "ro" in flags:
+        raise ValueError("read-write and read-only flags are mutually exclusive")
     return {
         "slot": slot_id,
         "flags": sorted(flags),
@@ -85,7 +87,9 @@ def open_session(slot, flags):
 def login(session, pin, role):
     """Authenticate an opened session."""
     state = copy.deepcopy(_live(session))
-    if not isinstance(role, str) or role.lower() not in ROLES:
+    if state["stage"] != "opened":
+        raise ValueError("only a fresh opened session can log in")
+    if not isinstance(role, str) or role not in ROLES:
         raise ValueError("unknown login role")
     parse_pin(pin)
     if role == "so" and "rw" not in state["flags"]:
@@ -105,7 +109,7 @@ def load_objects(session, templates):
     if len(templates) > MAX_OBJECTS:
         raise ValueError("too many objects in one request")
     loaded = {}
-    handle = state["next_handle"]
+    handle = 1
     for template in templates:
         if not isinstance(template, dict):
             raise ValueError("templates must be mappings")
@@ -116,6 +120,8 @@ def load_objects(session, templates):
             raise ValueError("label must be one to twenty-four characters")
         if any(char not in _LABEL for char in label):
             raise ValueError("label may only use letters, digits, dot, dash and underscore")
+        if label in loaded:
+            raise ValueError("labels must be unique within one request")
         kind = template.get("type")
         if kind not in KEY_TYPES:
             raise ValueError("unknown key type")
@@ -126,6 +132,8 @@ def load_objects(session, templates):
         extractable = template.get("extractable", False)
         if not isinstance(private, bool) or not isinstance(extractable, bool):
             raise ValueError("object flags must be booleans")
+        if private and extractable:
+            raise ValueError("private objects must not be extractable")
         loaded[label] = {
             "handle": handle,
             "type": kind,
@@ -150,6 +158,8 @@ def authorize(session, label, operation):
     entry = state["objects"][label]
     if not isinstance(operation, str) or operation not in TYPE_OPS[entry["type"]]:
         raise ValueError("operation is not supported by this key type")
+    if entry["private"] and operation not in PRIVATE_OPS:
+        raise ValueError("private objects only serve decrypt, sign and unwrap")
     grant = [label, operation]
     if grant not in state["grants"]:
         state["grants"].append(grant)
